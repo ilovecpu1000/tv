@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>📺 연성이네 TV</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #000; color: #fff;
+    font-family: 'Malgun Gothic', '맑은 고딕', 'Noto Sans KR', sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+  #tv {
+    position: fixed; inset: 0;
+    background: #000;
+    z-index: 0;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #tv iframe, #tv video {
+    width: 100%; height: 100%;
+    border: 0; background: #000;
+    display: block;
+    object-fit: cover;       /* 화면 꽉 채우기 (비율 안 맞으면 살짝 잘림) */
+  }
+  /* YouTube 등 iframe 확대 — 검은 여백 최소화 */
+  #tv iframe.zoom {
+    transform: scale(1.08);
+    transform-origin: center;
+  }
+
+  /* 에러 오버레이 (재생 실패 시) */
+  #errorOv {
+    position: absolute; inset: 0;
+    display: none; align-items: center; justify-content: center;
+    flex-direction: column; gap: 20px;
+    background: rgba(0,0,0,0.85);
+    z-index: 10;
+    padding: 40px;
+    text-align: center;
+  }
+  #errorOv.show { display: flex; }
+  #errorOv h2 { font-size: 26px; color: #ffcc00; }
+  #errorOv p { font-size: 14px; color: #ccc; line-height: 1.6; max-width: 700px; }
+  #errorOv button {
+    background: #e60012; color: #fff; border: 0;
+    padding: 16px 36px; font-size: 18px; border-radius: 10px;
+    cursor: pointer; font-weight: bold;
+  }
+  #errorOv button:hover { background: #ff1a2c; transform: scale(1.04); }
+  #errorOv code { background: #111; padding: 4px 8px; border-radius: 4px; color: #8cf; font-size: 11px; word-break: break-all; display: inline-block; max-width: 100%; }
+
+  #osd {
+    position: fixed; top: 30px; left: 30px;
+    background: rgba(0,0,0,0.8);
+    border: 2px solid #ffcc00; border-radius: 10px;
+    padding: 14px 22px;
+    pointer-events: none;
+    opacity: 0; transition: opacity 0.25s;
+    z-index: 30;
+  }
+  #osd.show { opacity: 1; }
+  #osd .num { font-size: 38px; color: #ffcc00; font-weight: bold; line-height: 1; margin-bottom: 6px; }
+  #osd .nm  { font-size: 18px; color: #fff; }
+  #osd .gr  { font-size: 11px; color: #aaa; margin-top: 3px; }
+
+  /* 사이드바 */
+  #sidebar {
+    position: fixed; top: 0; right: 0; bottom: 0;
+    width: 300px;
+    background: rgba(17,17,17,0.95);
+    backdrop-filter: blur(8px);
+    display: flex; flex-direction: column;
+    border-left: 1px solid #333;
+    transform: translateX(100%);
+    transition: transform 0.3s ease;
+    z-index: 40;
+  }
+  #sidebar.open { transform: translateX(0); }
+  #sidebar h1 {
+    background: #e60012; color: #fff; padding: 12px 16px;
+    font-size: 15px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  #sidebar h1 .close {
+    background: transparent; border: 1px solid #fff; color: #fff;
+    padding: 2px 10px; border-radius: 4px; cursor: pointer;
+    font-size: 12px;
+  }
+  #searchbox { padding: 8px; background: #1a1a1a; }
+  #searchbox input {
+    width: 100%; padding: 8px 10px;
+    background: #222; color: #fff;
+    border: 1px solid #333; border-radius: 4px; font-size: 13px;
+  }
+  #list {
+    flex: 1; overflow-y: auto;
+    scrollbar-width: thin; scrollbar-color: #555 #111;
+  }
+  #list::-webkit-scrollbar { width: 6px; }
+  #list::-webkit-scrollbar-thumb { background: #555; }
+
+  .group-title {
+    background: #222; color: #ffcc00;
+    padding: 6px 14px; font-size: 11px; font-weight: bold;
+    border-top: 1px solid #333;
+  }
+  .chan {
+    display: flex; align-items: center;
+    padding: 8px 14px; cursor: pointer;
+    border-bottom: 1px solid #1a1a1a;
+    font-size: 13px;
+  }
+  .chan:hover { background: #2a2a2a; }
+  .chan.active { background: #e60012; color: #fff; font-weight: bold; }
+  .chan .cnum { width: 34px; color: #888; font-family: monospace; font-size: 12px; }
+  .chan.active .cnum { color: #fff; }
+  .chan .ctype {
+    margin-left: auto; font-size: 10px; padding: 2px 6px; border-radius: 3px;
+    background: #333; color: #aaa;
+  }
+  .chan.active .ctype { background: #800; color: #fff; }
+  .chan .ctype.youtube { background: #c00; color: #fff; }
+  .chan .ctype.hls     { background: #060; color: #fff; }
+  .chan .ctype.func    { background: #06c; color: #fff; }
+
+  /* 리모콘 */
+  #remote {
+    position: fixed; bottom: 16px; left: 50%;
+    transform: translateX(-50%);
+    background: rgba(20,20,20,0.92);
+    backdrop-filter: blur(8px);
+    border: 1px solid #444; border-radius: 14px;
+    padding: 10px 16px;
+    display: flex; align-items: center; gap: 10px;
+    z-index: 50;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.8);
+    transition: opacity 0.3s, transform 0.3s;
+  }
+  #remote.hidden {
+    opacity: 0; transform: translate(-50%, 30px); pointer-events: none;
+  }
+  #curChan {
+    background: #000; border: 2px solid #ffcc00;
+    border-radius: 8px; padding: 6px 12px; min-width: 150px;
+  }
+  #curChan .n { font-size: 22px; color: #ffcc00; font-weight: bold; line-height: 1.1; }
+  #curChan .nm { font-size: 12px; color: #fff; }
+  #curChan .gp { font-size: 10px; color: #888; }
+
+  .btn {
+    background: #2a2a2a; color: #fff; border: 1px solid #444;
+    border-radius: 8px; padding: 8px 12px;
+    font-size: 13px; cursor: pointer;
+    min-width: 44px;
+  }
+  .btn:hover { background: #3a3a3a; }
+  .btn:active { transform: scale(0.95); }
+  .btn.yellow { background: #ad8a00; border-color: #d0a000; }
+  .btn.red    { background: #b00; border-color: #d00; }
+  .btn.green  { background: #060; border-color: #080; }
+  .chcol { display: flex; flex-direction: column; gap: 4px; }
+  .chcol .btn { padding: 4px 14px; min-width: 50px; }
+
+  body.idle #remote { opacity: 0.3; }
+  body.idle { cursor: none; }
+
+  /* === TV 켜기 시작 화면 === */
+  #welcome {
+    position: fixed; inset: 0;
+    background: radial-gradient(ellipse at center, #1a0000 0%, #000 70%);
+    display: flex; align-items: center; justify-content: center;
+    flex-direction: column; gap: 28px;
+    z-index: 9999;
+    cursor: pointer;
+    transition: opacity 0.5s;
+  }
+  #welcome.hide { opacity: 0; pointer-events: none; }
+  #welcome .tv-icon {
+    font-size: 120px;
+    filter: drop-shadow(0 0 20px #e60012);
+    animation: pulse 2s infinite;
+  }
+  @keyframes pulse {
+    0%,100% { transform: scale(1);   filter: drop-shadow(0 0 20px #e60012); }
+    50%     { transform: scale(1.05);filter: drop-shadow(0 0 35px #ff1a2c); }
+  }
+  #welcome h1 {
+    font-size: 48px; font-weight: bold;
+    background: linear-gradient(90deg, #ffcc00, #ff6a00, #e60012);
+    -webkit-background-clip: text; background-clip: text;
+    color: transparent;
+    letter-spacing: 4px;
+  }
+  #welcome h2 {
+    font-size: 22px; color: #fff;
+    font-weight: normal; letter-spacing: 2px;
+  }
+  #welcome .power {
+    background: #e60012; color: #fff;
+    padding: 22px 60px; font-size: 26px; font-weight: bold;
+    border-radius: 50px; border: 3px solid #ff6a00;
+    cursor: pointer; letter-spacing: 2px;
+    box-shadow: 0 0 40px rgba(230,0,18,0.6);
+    transition: all 0.2s;
+  }
+  #welcome .power:hover {
+    transform: scale(1.08);
+    box-shadow: 0 0 60px rgba(230,0,18,0.9);
+  }
+  #welcome .hint {
+    color: #888; font-size: 13px;
+    margin-top: 20px; text-align: center; line-height: 1.8;
+  }
+  #welcome .hint b { color: #ffcc00; }
+</style>
+</head>
+<body>
+
+<div id="welcome">
+  <div class="tv-icon">📺</div>
+  <h1>연성이네 TV</h1>
+  <h2>177개 한국 방송 채널</h2>
+  <button class="power">⚡ TV 켜기</button>
+  <div class="hint">
+    <b>마우스 휠</b>로 채널 바꾸기 • <b>F</b>키 전체화면 토글 • <b>L</b>키 목록<br>
+    클릭하면 <b>전체화면 + 자동재생 + 소리</b>가 한꺼번에 켜집니다
+  </div>
+</div>
+
+<div id="tv">
+  <div id="player"></div>
+  <div id="errorOv">
+    <h2 id="errTitle">▶ 재생할 채널</h2>
+    <p id="errMsg">아래 버튼을 클릭하면 새 창에서 열립니다.<br>(Chrome Native MPEG-DASH + HLS Player 확장이 설치되어 있으면 자동 재생됩니다)</p>
+    <button id="errBtn">▶ 새 창에서 재생</button>
+    <p><code id="errUrl"></code></p>
+  </div>
+</div>
+
+<div id="osd">
+  <div class="num" id="osdNum">CH 001</div>
+  <div class="nm" id="osdName">KBS1</div>
+  <div class="gr" id="osdGroup">지상파·종편</div>
+</div>
+
+<div id="sidebar">
+  <h1>📡 채널 목록 (177) <button class="close" id="btnCloseSide">✕</button></h1>
+  <div id="searchbox"><input id="search" type="text" placeholder="채널 검색..."></div>
+  <div id="list"></div>
+</div>
+
+<div id="remote">
+  <div id="curChan">
+    <div class="n" id="bigNum">CH 001</div>
+    <div class="nm" id="bigName">KBS1</div>
+    <div class="gp" id="bigGroup">지상파·종편</div>
+  </div>
+
+  <div class="chcol">
+    <button class="btn yellow" id="btnUp">▲</button>
+    <button class="btn yellow" id="btnDown">▼</button>
+  </div>
+
+  <button class="btn green" id="btnFS">⛶ 전체화면</button>
+  <button class="btn red" id="btnReload">🔄</button>
+  <button class="btn" id="btnList">📋 목록</button>
+  <button class="btn" id="btnRandom">🎲</button>
+  <button class="btn" id="btnOpen">↗ 새창</button>
+</div>
+
+<script>
+const CHANNELS = [{"name": "KBS1", "kind": "func", "func": "popKBS", "code": "11", "group": 1, "type": "func", "group_name": "지상파·종편"}, {"name": "KBS2", "kind": "func", "func": "popKBS", "code": "12", "group": 1, "type": "func", "group_name": "지상파·종편"}, {"name": "대구MBC", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/Public_6_DD724D33.m3u8", "group": 1, "type": "hls", "group_name": "지상파·종편"}, {"name": "대전MBC", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/Public_5_29969A5B.m3u8", "group": 1, "type": "hls", "group_name": "지상파·종편"}, {"name": "CJB", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/Public_8_5706648C.m3u8", "group": 1, "type": "hls", "group_name": "지상파·종편"}, {"name": "서울경제TV", "kind": "direct", "url": "https://www.youtube.com/embed/i6zpgb2zuvs?autoplay=1", "group": 1, "type": "youtube", "group_name": "지상파·종편"}, {"name": "JTBC", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_51_5D021B6D.m3u8", "group": 1, "type": "hls", "group_name": "지상파·종편"}, {"name": "채널A", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_52_12C896BD.m3u8", "group": 1, "type": "hls", "group_name": "지상파·종편"}, {"name": "TV조선", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_53_8022E63C.m3u8", "group": 1, "type": "hls", "group_name": "지상파·종편"}, {"name": "MBN", "kind": "func", "func": "popMBN", "code": "", "group": 1, "type": "func", "group_name": "지상파·종편"}, {"name": "KBS뉴스", "kind": "func", "func": "popKBSNews", "code": "", "group": 1, "type": "func", "group_name": "지상파·종편"}, {"name": "MBC뉴스", "kind": "direct", "url": "https://www.youtube.com/embed/q9bM12ucTIY?autoplay=1", "group": 1, "type": "youtube", "group_name": "지상파·종편"}, {"name": "SBS뉴스", "kind": "direct", "url": "https://news.sbs.co.kr/news/live.do?plink=GNB&cooper=SBSNEWS", "group": 1, "type": "web", "group_name": "지상파·종편"}, {"name": "연합뉴스경제TV", "kind": "direct", "url": "https://www.youtube.com/embed/yhpbioCP6nA?autoplay=1", "group": 1, "type": "youtube", "group_name": "지상파·종편"}, {"name": "이벤트1", "kind": "direct", "url": "https://www.youtube.ttools.io/watch?v=1bROU5AqM8w", "group": 1, "type": "web", "group_name": "지상파·종편"}, {"name": "문화방송", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_3_2E9FD49B.m3u8", "group": 1, "type": "hls", "group_name": "지상파·종편"}, {"name": "서울방송", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_2_76142D8F.m3u8", "group": 1, "type": "hls", "group_name": "지상파·종편"}, {"name": "이벤트2", "kind": "direct", "url": "https://www.youtube.ttools.io/watch?v=4E_R3BmUvbs", "group": 1, "type": "web", "group_name": "지상파·종편"}, {"name": "KBS NEWS 24", "kind": "func", "func": "popKBS", "code": "81", "group": 2, "type": "func", "group_name": "KBS·드라마·예능"}, {"name": "KBS DRAMA", "kind": "func", "func": "popKBS", "code": "N91", "group": 2, "type": "func", "group_name": "KBS·드라마·예능"}, {"name": "KBS JOY", "kind": "func", "func": "popKBS", "code": "N92", "group": 2, "type": "func", "group_name": "KBS·드라마·예능"}, {"name": "KBS STORY", "kind": "func", "func": "popKBS", "code": "N94", "group": 2, "type": "func", "group_name": "KBS·드라마·예능"}, {"name": "KBS LIFE", "kind": "func", "func": "popKBS", "code": "N93", "group": 2, "type": "func", "group_name": "KBS·드라마·예능"}, {"name": "KBS KIDS", "kind": "func", "func": "popKBS", "code": "N96", "group": 2, "type": "func", "group_name": "KBS·드라마·예능"}, {"name": "KBS WORLD TV", "kind": "func", "func": "popKBS", "code": "14", "group": 2, "type": "func", "group_name": "KBS·드라마·예능"}, {"name": "KBS LIVE Dokdo", "kind": "func", "func": "popKBS", "code": "cctv01", "group": 2, "type": "func", "group_name": "KBS·드라마·예능"}, {"name": "올 더 케이팝", "kind": "direct", "url": "https://www.youtube.com/embed/S-TNDpQGTSQ?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "대탈출", "kind": "direct", "url": "https://www.youtube.com/embed/yNc5W-Bjpcw?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "YTN", "kind": "direct", "url": "https://www.youtube.com/embed/aZyD6EPl6KU?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "연합뉴스TV", "kind": "direct", "url": "https://www.youtube.com/embed/6QZ_qc75ihU?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "푸른거탑+황금거탑", "kind": "direct", "url": "https://www.youtube.com/embed/H3uur6g_9CA?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "호텔 델루나", "kind": "direct", "url": "https://www.youtube.com/embed/Wsz_If9wZ7g?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "인기영화", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_530_508E24AF.m3u8", "group": 2, "type": "hls", "group_name": "KBS·드라마·예능"}, {"name": "YTN2", "kind": "direct", "url": "https://www.youtube.com/embed/g4z6U1yFGKk?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "THE K-POP", "kind": "direct", "url": "https://www.youtube.com/embed/JVocS7Yftw8?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "렛츠고 시간탐험대", "kind": "direct", "url": "https://www.youtube.com/embed/vuJoalX0ke4?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "벌거벗은 세계사", "kind": "direct", "url": "https://www.youtube.com/embed/b5UeAVqz4cI?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "런닝맨", "kind": "direct", "url": "https://www.youtube.com/embed/lDcWeklf6DI?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "YTN dmb", "kind": "direct", "url": "https://www.youtube.com/embed/2C2WCLhDsR4?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "한강", "kind": "direct", "url": "https://www.youtube.com/embed/-JhoMGoAfFc?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "THE 트롯 보라고", "kind": "direct", "url": "https://www.youtube.com/embed/CMnAakQCEdM?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "토마토클래식", "kind": "direct", "url": "https://www.youtube.com/embed/Bc4zsrcMsro?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "웬그막", "kind": "direct", "url": "https://www.youtube.com/embed/4fa2e2bF0nI?autoplay=1", "group": 2, "type": "youtube", "group_name": "KBS·드라마·예능"}, {"name": "SBS GOLF", "kind": "direct", "url": "http://livetv.ivyro.net/ch/catv/36_7D80EB10.php", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "SBS GOLF2", "kind": "direct", "url": "http://livetv.ivyro.net/ch/catv/42_D1392F29.php", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "JTBC GOLF", "kind": "direct", "url": "https://www.youtube.com/embed/y0Fa_lEljWQ?autoplay=1", "group": 3, "type": "youtube", "group_name": "스포츠·해외"}, {"name": "JTBC 스포츠", "kind": "direct", "url": "http://jtbc3sports.flive.skcdn.com/jtbc3sports1/_definst_/41C3DD0CD572E34EDF854BD2564642C19DE8551B0111826320A1AFE6BDC467C8/playlist.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "야구장 날씨", "kind": "direct", "url": "https://www.koreabaseball.com/Schedule/Weather.aspx", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "스포츠1", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1506_F89D900E.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "스포츠2", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1507_588B9E67.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "스포츠3", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1508_C166D06E.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "스포츠4", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1509_47643B9D.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "스포츠5", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1510_B30F5CE5.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "네이버 농구", "kind": "direct", "url": "https://sports.news.naver.com/basketball/schedule/index", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "다음 농구", "kind": "direct", "url": "https://sports.daum.net/schedule/basketball", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "네이버 배구", "kind": "direct", "url": "https://sports.news.naver.com/volleyball/schedule/index", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "다음 배구", "kind": "direct", "url": "https://sports.daum.net/schedule/volleyball", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "네이버 골프", "kind": "direct", "url": "https://sports.news.naver.com/golf/schedule/index", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "네이버 야구", "kind": "direct", "url": "https://sports.news.naver.com/kbaseball/schedule/index", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "다음 야구", "kind": "direct", "url": "https://sports.daum.net/schedule/kbo", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "네이버 축구", "kind": "direct", "url": "https://sports.news.naver.com/kfootball/schedule/index", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "다음 축구", "kind": "direct", "url": "https://sports.daum.net/schedule/soccer", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "다음 골프", "kind": "direct", "url": "https://sports.daum.net/schedule/kpga", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "The Pet Collective", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/Foreigntv_301_8B9D519B.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "Red Bull TV", "kind": "direct", "url": "https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master_1660.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "Outside TV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/Foreigntv_303_AD330D50.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "Fun Roads TV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/Foreigntv_306_55B04AD8.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "피파플러스", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_72_D4D8D054.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "SBS Sports", "kind": "direct", "url": "http://livetv.ivyro.net/ch/catv/35_2FF61B8F.php", "group": 3, "type": "web", "group_name": "스포츠·해외"}, {"name": "강문해변", "kind": "direct", "url": "https://www.youtube.com/embed/009kOq0x4ZI?autoplay=1", "group": 3, "type": "youtube", "group_name": "스포츠·해외"}, {"name": "속초해수욕장", "kind": "direct", "url": "https://www.youtube.com/embed/80OT9PgWG-k?autoplay=1", "group": 3, "type": "youtube", "group_name": "스포츠·해외"}, {"name": "광안대교", "kind": "direct", "url": "https://www.youtube.com/embed/GXvW-dvTbL8?autoplay=1", "group": 3, "type": "youtube", "group_name": "스포츠·해외"}, {"name": "최강야구", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_301_E2487CD9.m3u8", "group": 3, "type": "hls", "group_name": "스포츠·해외"}, {"name": "EBS1", "kind": "direct", "url": "https://ebsonair.ebs.co.kr/groundwavefamilypc/familypc1m/playlist.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "EBS2", "kind": "direct", "url": "https://ebsonair.ebs.co.kr/ebs2familypc/familypc1m/playlist.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "EBS KIDS", "kind": "direct", "url": "https://ebsonair.ebs.co.kr/ebsufamilypc/familypc1m/playlist.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "EBS 플러스1", "kind": "direct", "url": "https://ebsonair.ebs.co.kr/plus1familypc/familypc1m/playlist.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "EBS 플러스2", "kind": "direct", "url": "https://ebsonair.ebs.co.kr/plus2familypc/familypc1m/playlist.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "EBS English", "kind": "direct", "url": "https://ebsonair.ebs.co.kr/plus3familypc/familypc1m/playlist.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "YTN 사이언스", "kind": "direct", "url": "https://www.youtube.com/embed/6FbEE0gmnrE?autoplay=1", "group": 4, "type": "youtube", "group_name": "교육·키즈"}, {"name": "KOCW", "kind": "direct", "url": "https://www.kocw.net/home/index.do", "group": 4, "type": "web", "group_name": "교육·키즈"}, {"name": "EBS MATH", "kind": "direct", "url": "https://www.ebsmath.co.kr/", "group": 4, "type": "web", "group_name": "교육·키즈"}, {"name": "Math Solver", "kind": "direct", "url": "https://www.google.com/search?q=math+solver", "group": 4, "type": "web", "group_name": "교육·키즈"}, {"name": "짱구", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1301_A2CD4035.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "요리왕 비룡", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1303_084F4DB7.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "핑크퐁", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1304_8C603C6B.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "베베핀", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1305_8769557B.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "극한직업", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1302_25CA0730.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "키즈 타임", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1316_2940C7C8.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "코난 오브라이언 쇼", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1318_55BF87CE.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "영화 리뷰", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1401_ABEB936E.html", "group": 4, "type": "web", "group_name": "교육·키즈"}, {"name": "미스터 빈", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1315_E0B49DF3.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "바오 패밀리", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1314_19E435D3.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "뽀요TV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1306_F89D900E.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "코코비TV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1307_588B9E67.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "로보카폴리", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1308_C166D06E.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "방송대학TV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1310_B30F5CE5.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "명탐정 코난", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1313_A98FA8CA.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "어린이 만화동산", "kind": "func", "func": "popKBS", "code": "nvod10", "group": 4, "type": "func", "group_name": "교육·키즈"}, {"name": "역사저널 그날", "kind": "func", "func": "popKBS", "code": "nvod8", "group": 4, "type": "func", "group_name": "교육·키즈"}, {"name": "K-ASMR", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1312_A07E21AD.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "TED", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_1311_C71E9DD8.m3u8", "group": 4, "type": "hls", "group_name": "교육·키즈"}, {"name": "CBS", "kind": "direct", "url": "https://www.youtube.com/embed/cxtw2RuOYac?autoplay=1", "group": 5, "type": "youtube", "group_name": "종교·지역·경제"}, {"name": "CTS기독교TV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_525_63E13E2F.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "CGN", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_538_4AFE6F7D.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "C채널", "kind": "direct", "url": "https://www.youtube.com/embed/fvCuajpTWRo?autoplay=1", "group": 5, "type": "youtube", "group_name": "종교·지역·경제"}, {"name": "GOODTV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_506_854027A8.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "가톨릭 평화방송", "kind": "direct", "url": "https://cdn-tv-seoul.cpbc.co.kr/cpbctv/playlist.m3u8?token=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3NzY3NDYyNTYsInBhdGgiOiIvY3BiY3R2IiwiZHVyYXRpb24iOi0xLCJ1bm8iOiIxZTczNmNiYy1hZmI3LTQ1NzktOWJiOS1mMzIxM2Y0NzdhMjkiLCJpYXQiOjE3NzY3MDMwNTZ9.VMxfIxe0S84WoSiimetIbvPd3RmiZqJmfZ70ZecUU7A", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "BBS불교방송", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_507_436BFC6E.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "BTN 불교TV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_508_9D7B9334.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "원음방송", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_409.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "MGTV", "kind": "direct", "url": "https://play-tv.kakao.com/embed/player/livelink/60658970", "group": 5, "type": "web", "group_name": "종교·지역·경제"}, {"name": "TBS", "kind": "direct", "url": "https://cdntv.tbs.seoul.kr/tbs/_definst_/tbs_tv_web_720.smil/playlist.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "딜라이브TV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_510_723FFBD1.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "ABN", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_412.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "CCS충북방송", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864485/skin/images/CATV_416_B1ABF570.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "KCTV제주방송", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_413.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "OBS", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_55.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "Btv 인천", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_415_3B0A4DFF.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "서경방송", "kind": "direct", "url": "https://live.iscs.co.kr/m_live/480p.stream/playlist.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "토마토리빙", "kind": "direct", "url": "https://www.youtube.com/embed/live_stream?channel=UC0OGisUcF1mAwL4pqjLCmhg&rel=0&autoplay=1", "group": 5, "type": "youtube", "group_name": "종교·지역·경제"}, {"name": "머니투데이방송", "kind": "direct", "url": "https://www.youtube.com/embed/lb1oB2feqkQ?autoplay=1", "group": 5, "type": "youtube", "group_name": "종교·지역·경제"}, {"name": "국악방송", "kind": "direct", "url": "https://mgugaklive.nowcdn.co.kr/gugakvideo/gugakvideo.stream/playlist.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "복지TV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_511_9B5C5EE4.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "한국경제TV", "kind": "direct", "url": "https://www.youtube.com/embed/NJUjU9ALj4A?autoplay=1", "group": 5, "type": "youtube", "group_name": "종교·지역·경제"}, {"name": "이데일리TV", "kind": "direct", "url": "https://www.youtube.com/embed/5cFoz90FUMk?autoplay=1", "group": 5, "type": "youtube", "group_name": "종교·지역·경제"}, {"name": "매일경제TV", "kind": "direct", "url": "https://www.youtube.com/embed/s9xL1DpBsfQ?autoplay=1", "group": 5, "type": "youtube", "group_name": "종교·지역·경제"}, {"name": "KTV", "kind": "direct", "url": "https://hlive.ktv.go.kr/live/klive_h.stream/playlist.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "국회방송", "kind": "direct", "url": "https://m.webcast.go.kr/live/_definst_/smil:natv_720p.smil/playlist.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "KFN", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_512_AEC3F43E.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "Arirang TV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_509_7B3B88E2.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "한국농업방송", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_540_259C57DF.m3u8", "group": 5, "type": "hls", "group_name": "종교·지역·경제"}, {"name": "GS샵", "kind": "direct", "url": "http://gstv-gsshop.gsshop.com/gsshop_hd/_definst_/gsshop_hd.stream/playlist.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "GS마이샵", "kind": "direct", "url": "http://gstv-myshop.gsshop.com/myshop_hd/_definst_/myshop_hd.stream/playlist.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "현대홈쇼핑", "kind": "direct", "url": "https://livejj.hyundaihmall.com:8443/live/ngrp:hmall.stream_pc/playlist.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "현대홈쇼핑+샵", "kind": "direct", "url": "https://dtvstreaming.hyundaihmall.com/newcjp3/_definst_/newcjpstream.smil/playlist.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "NS홈쇼핑", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_514_101A00A4.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "CJ온스타일", "kind": "direct", "url": "http://live-ch1.cjonstyle.net/cjmalllive/_definst_/stream2/playlist.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "CJ온스타일+", "kind": "direct", "url": "http://live-ch2.cjmall.net/cjosplus/_definst_/live2/playlist.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "롯데홈쇼핑", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_515_8593A1AE.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "롯데OneTV", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_516_3FCC3BFB.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "NS Shop+", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_517_A9FB9C88.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "W쇼핑", "kind": "direct", "url": "http://liveout.catenoid.net/live-05-wshopping/wshopping_1500k/playlist.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "신세계쇼핑", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_518_69F7AB1F.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "쇼핑엔티", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_519_3CA51C10.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "공영쇼핑", "kind": "direct", "url": "http://etv.publichs.com/live5.stream/playlist.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "SK스토아", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_520_FBB15CE6.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "KT알파 쇼핑", "kind": "direct", "url": "https://livetv.kshop.co.kr/klive/_definst_/smil:klive.smil/playlist.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "홈앤쇼핑", "kind": "direct", "url": "https://s30.qtcdn.co.kr/media/liveM3U8/idx/484074138/enc/1790577012/playlist.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "FRANCE 24", "kind": "direct", "url": "https://www.youtube.com/embed/Ap-UM1O9RBU?autoplay=1", "group": 6, "type": "youtube", "group_name": "쇼핑·해외뉴스"}, {"name": "Bloomberg", "kind": "direct", "url": "https://www.youtube.com/embed/iEpJwprxDdk?autoplay=1", "group": 6, "type": "youtube", "group_name": "쇼핑·해외뉴스"}, {"name": "CBSN", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/Foreigntv_310_23DBC408.m3u8", "group": 6, "type": "hls", "group_name": "쇼핑·해외뉴스"}, {"name": "NTV News 24", "kind": "direct", "url": "https://www.youtube.com/embed/t9kwjZBLI-A?autoplay=1", "group": 7, "type": "youtube", "group_name": "해외 일본"}, {"name": "CGN Japan", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_539_D5A3C3C7.m3u8", "group": 7, "type": "hls", "group_name": "해외 일본"}, {"name": "Shibuya Crossing", "kind": "direct", "url": "https://www.youtube.com/embed/dfVK7ld38Ys?autoplay=1", "group": 7, "type": "youtube", "group_name": "해외 일본"}, {"name": "TBS NEWS DIG", "kind": "direct", "url": "https://www.youtube.com/embed/Anr15FA9OCI?autoplay=1", "group": 7, "type": "youtube", "group_name": "해외 일본"}, {"name": "NHK WORLD", "kind": "direct", "url": "https://www.youtube.com/embed/f0lYkdA-Gtw?autoplay=1", "group": 7, "type": "youtube", "group_name": "해외 일본"}, {"name": "ANN", "kind": "direct", "url": "https://www.youtube.com/embed/coYw-eVU0Ks?autoplay=1", "group": 7, "type": "youtube", "group_name": "해외 일본"}, {"name": "NBN", "kind": "direct", "url": "https://www.youtube.com/embed/-C6FE2m7kX8?autoplay=1", "group": 7, "type": "youtube", "group_name": "해외 일본"}, {"name": "KBC", "kind": "direct", "url": "https://www.youtube.com/embed/4hpUbFP13-M?autoplay=1", "group": 7, "type": "youtube", "group_name": "해외 일본"}, {"name": "Shop Channel", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_521_E8075215.m3u8", "group": 7, "type": "hls", "group_name": "해외 일본"}, {"name": "QVC", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_522_DE83129B.m3u8", "group": 7, "type": "hls", "group_name": "해외 일본"}, {"name": "Sky News", "kind": "direct", "url": "https://www.youtube.com/embed/YDvsBbKfLPA?autoplay=1", "group": 7, "type": "youtube", "group_name": "해외 일본"}, {"name": "K-POP", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_63_4C53CB3C.m3u8", "group": 7, "type": "hls", "group_name": "해외 일본"}, {"name": "Kronehit TV", "kind": "direct", "url": "https://bitcdn-kronehit.bitmovin.com/v2/hls/playlist.m3u8", "group": 7, "type": "hls", "group_name": "해외 일본"}, {"name": "Classic Arts Showcase", "kind": "direct", "url": "https://classicarts.akamaized.net/hls/live/1024257/CAS/master.m3u8", "group": 7, "type": "hls", "group_name": "해외 일본"}, {"name": "Vevo Rock", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_523_4BA22C86.m3u8", "group": 7, "type": "hls", "group_name": "해외 일본"}, {"name": "G.I. JOE", "kind": "direct", "url": "https://www.youtube.com/embed/TZ3mxF4U__k?autoplay=1", "group": 8, "type": "youtube", "group_name": "해외 기타"}, {"name": "CNA", "kind": "direct", "url": "https://d2e1asnsl7br7b.cloudfront.net/7782e205e72f43aeb4a48ec97f66ebbe/index.m3u8", "group": 8, "type": "hls", "group_name": "해외 기타"}, {"name": "Cheddar", "kind": "direct", "url": "https://livestream.chdrstatic.com/b93e5b0d43ea306310a379971e384964acbe4990ce193c0bd50078275a9a657d/cheddar-42620/cheddarweblive/cheddar/index.m3u8", "group": 8, "type": "hls", "group_name": "해외 기타"}, {"name": "FashionTV", "kind": "direct", "url": "http://lb.streaming.sk/fashiontv/stream/playlist.m3u8", "group": 8, "type": "hls", "group_name": "해외 기타"}, {"name": "Wonder", "kind": "direct", "url": "https://wonder-samsung-uk.amagi.tv/playlist.m3u8", "group": 8, "type": "hls", "group_name": "해외 기타"}, {"name": "LX Home", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/Foreigntv_403_2A2232A1.m3u8", "group": 8, "type": "hls", "group_name": "해외 기타"}, {"name": "9XM", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/Foreigntv_402_1058C24D.m3u8", "group": 8, "type": "hls", "group_name": "해외 기타"}, {"name": "ABC News", "kind": "direct", "url": "https://www.youtube.com/embed/iipR5yUp36o?autoplay=1", "group": 8, "type": "youtube", "group_name": "해외 기타"}, {"name": "NBC News", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/Foreigntv_401_43FB7315.m3u8", "group": 8, "type": "hls", "group_name": "해외 기타"}, {"name": "Tv Groovy", "kind": "direct", "url": "https://tistory1.daumcdn.net/tistory/2864460/skin/images/CATV_524_07BD1550.m3u8", "group": 8, "type": "hls", "group_name": "해외 기타"}];
+const OVEN_BASE = 'https://tistory1.daumcdn.net/tistory/2120872/skin/images/ovenplayer.html#';
+
+let currentIdx = 0;
+let currentHls = null;
+let currentUrl = '';
+let numBuffer = '';
+let numBufferTimer = null;
+let idleTimer = null;
+let userInteracted = false;
+
+const player    = document.getElementById('player');
+const list      = document.getElementById('list');
+const osd       = document.getElementById('osd');
+const sidebar   = document.getElementById('sidebar');
+const remote    = document.getElementById('remote');
+const errorOv   = document.getElementById('errorOv');
+let currentVideo = null;
+
+function fmtCH(i){ return 'CH ' + String(i+1).padStart(3,'0'); }
+
+function buildList(){
+  let lastGroup = -1;
+  list.innerHTML = '';
+  CHANNELS.forEach((c, i) => {
+    if (c.group !== lastGroup){
+      lastGroup = c.group;
+      const h = document.createElement('div');
+      h.className = 'group-title';
+      h.textContent = 'GROUP ' + c.group + ' • ' + c.group_name;
+      list.appendChild(h);
+    }
+    const el = document.createElement('div');
+    el.className = 'chan';
+    el.dataset.idx = i;
+    el.innerHTML = `
+      <span class="cnum">${String(i+1).padStart(3,'0')}</span>
+      <span class="cname">${c.name}</span>
+      <span class="ctype ${c.type}">${c.type}</span>
+    `;
+    el.addEventListener('click', () => goTo(i));
+    list.appendChild(el);
+  });
+}
+
+function updateActive(){
+  document.querySelectorAll('.chan').forEach(e=>{
+    e.classList.toggle('active', parseInt(e.dataset.idx) === currentIdx);
+  });
+  const active = document.querySelector('.chan.active');
+  if (active) active.scrollIntoView({block:'nearest'});
+
+  const c = CHANNELS[currentIdx];
+  document.getElementById('bigNum').textContent = fmtCH(currentIdx);
+  document.getElementById('bigName').textContent = c.name;
+  document.getElementById('bigGroup').textContent = c.group_name;
+
+  document.getElementById('osdNum').textContent = fmtCH(currentIdx);
+  document.getElementById('osdName').textContent = c.name;
+  document.getElementById('osdGroup').textContent = c.group_name;
+  osd.classList.add('show');
+  clearTimeout(window._osdT);
+  window._osdT = setTimeout(()=>osd.classList.remove('show'), 2500);
+}
+
+function clearPlayer(){
+  if (currentHls){ try{currentHls.destroy();}catch(e){} currentHls = null; }
+  player.innerHTML = '';
+  errorOv.classList.remove('show');
+  currentVideo = null;
+}
+
+function showError(url, title, msg){
+  clearPlayer();
+  currentUrl = url;
+  document.getElementById('errTitle').textContent = title || '▶ 재생하려면 클릭';
+  document.getElementById('errMsg').innerHTML = msg || '이 채널은 직접 임베드가 제한됩니다.<br>아래 버튼을 클릭하면 새 창에서 열립니다.<br>(Chrome <b>Native MPEG-DASH + HLS Player</b> 확장프로그램이 설치되어 있으면 자동 재생됩니다)';
+  document.getElementById('errUrl').textContent = url.substring(0, 140) + (url.length>140?'...':'');
+  errorOv.classList.add('show');
+}
+
+document.getElementById('errBtn').onclick = () => {
+  if (!currentUrl) return;
+  // HLS m3u8은 OvenPlayer 를 통해 열기 (확장이 없어도 재생됨)
+  const c = CHANNELS[currentIdx];
+  if (c.type === 'hls' || currentUrl.includes('.m3u8')){
+    window.open(OVEN_BASE + currentUrl, '_blank');
+  } else {
+    window.open(currentUrl, '_blank');
+  }
+};
+
+function playHls(url){
+  clearPlayer();
+  currentUrl = url;
+
+  const video = document.createElement('video');
+  video.controls = true;
+  video.autoplay = true;
+  // 유저 조작 있으면 소리 켠채 시작, 없으면 음소거 (autoplay 정책 우회)
+  video.muted = !userInteracted;
+  video.playsInline = true;
+  video.crossOrigin = 'anonymous';
+  video.style.width = '100%';
+  video.style.height = '100%';
+  player.appendChild(video);
+  currentVideo = video;
+
+  if (Hls.isSupported()){
+    const hls = new Hls({
+      lowLatencyMode: true,
+      enableWorker: true,
+      startLevel: -1,
+      manifestLoadingTimeOut: 15000,
+      levelLoadingTimeOut: 15000,
+    });
+    currentHls = hls;
+    hls.loadSource(url);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, ()=> {
+      // 먼저 소리 있는 상태로 자동재생 시도
+      video.play().catch(err => {
+        // 브라우저가 autoplay를 거부하면 음소거로 재시도
+        console.warn('autoplay with sound blocked, retrying muted:', err);
+        video.muted = true;
+        video.play().catch(e => console.warn('muted play failed:', e));
+      });
+    });
+    let errorCount = 0;
+    hls.on(Hls.Events.ERROR, (e, data) => {
+      console.warn('HLS error:', data.type, data.details, data);
+      if (data.fatal) {
+        errorCount++;
+        if (errorCount > 2 || data.details === 'manifestLoadError' ||
+            data.details === 'levelLoadError' ||
+            data.details === 'levelParsingError' ||
+            data.details === 'manifestParsingError' ||
+            data.response && data.response.code === 0) {
+          showError(url, '▶ 재생하려면 클릭',
+            '이 채널은 브라우저에서 직접 재생할 수 없습니다.<br>' +
+            'HTTP 소스 혼합 콘텐츠 차단 또는 CORS 제한 때문입니다.<br><br>' +
+            '아래 버튼을 클릭하면 <b>OvenPlayer</b> 페이지로 새 창이 열리고<br>' +
+            '거기서 자동 재생됩니다 (확장프로그램 불필요).');
+        }
+      }
+    });
+  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    // Safari 네이티브 HLS
+    video.src = url;
+    video.play().catch(()=>{});
+  } else {
+    showError(url, '⚠ HLS 미지원', '브라우저가 HLS를 지원하지 않습니다.');
+  }
+}
+
+function playIframe(url){
+  clearPlayer();
+  currentUrl = url;
+  const f = document.createElement('iframe');
+  f.src = url;
+  f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+  f.allowFullscreen = true;
+  f.setAttribute('allowfullscreen','true');
+  f.referrerPolicy = 'no-referrer';
+  player.appendChild(f);
+}
+
+// API 호출
+async function popKBS(code){
+  try { const r = await fetch('https://cfpwwwapi.kbs.co.kr/api/v1/landing/live/channel_code/' + code); const j = await r.json(); return j.channel_item[0].service_url; } catch(e){ return null; }
+}
+async function popKBSNews(){
+  try { const r = await fetch('https://api.tv.naver.com/api/open/live/v2/player/playback?liveId=18333419&countryCode=KR&timeMachine=true'); const j = await r.json(); return j.media[0].path; } catch(e){ return null; }
+}
+async function popYTN(){ try { const r = await fetch('https://api.tv.naver.com/api/open/live/v2/player/playback?liveId=3790216&countryCode=KR&timeMachine=true'); const j = await r.json(); return j.media[0].path; } catch(e){ return null; } }
+async function popYonhap(){ try { const r = await fetch('https://api.tv.naver.com/api/open/live/v2/player/playback?liveId=4087407&countryCode=KR&timeMachine=true'); const j = await r.json(); return j.media[0].path; } catch(e){ return null; } }
+async function popMBN(){ try { const r = await fetch('https://www.mbn.co.kr/player/mbnStreamAuth_new_live.mbn?vod_url=https://hls-live.mbn.co.kr/mbn-on-air/600k/playlist.m3u8'); return await r.text(); } catch(e){ return null; } }
+async function popCATV(code){
+  try {
+    const r = await fetch('https://adm.hi365.to/tv/api/getApi.php?gubun=url&action=get&code=' + code);
+    const j = await r.json();
+    const urls = JSON.parse(j[0].urls);
+    return urls[0].url;
+  } catch(e){ return null; }
+}
+async function resolveFunc(c){
+  switch(c.func){
+    case 'popKBS': case 'popKBSOven':  return await popKBS(c.code);
+    case 'popKBSNews':  return await popKBSNews();
+    case 'popYTN':      return await popYTN();
+    case 'popYonhap':   return await popYonhap();
+    case 'popMBN': case 'popMBNOven':  return await popMBN();
+    case 'popCATV':     return await popCATV(c.code);
+    default: return null;
+  }
+}
+
+async function loadChannel(i){
+  if (i < 0) i = CHANNELS.length - 1;
+  if (i >= CHANNELS.length) i = 0;
+  currentIdx = i;
+  updateActive();
+
+  const c = CHANNELS[i];
+  if (c.type === 'youtube'){
+    playIframe(c.url);
+  } else if (c.type === 'hls'){
+    playHls(c.url);
+  } else if (c.type === 'web'){
+    playIframe(c.url);
+  } else if (c.type === 'func'){
+    showError('', '⏳ ' + c.func + '() API 호출 중...', '스트림 주소를 가져오는 중입니다...');
+    const url = await resolveFunc(c);
+    if (!url){
+      showError(c.url || '', '⚠ API 호출 실패',
+        c.func + '() 에 CORS 제한이 걸려 있습니다.<br>' +
+        '원본 사이트의 동일 채널 링크로 열어주세요.');
+      return;
+    }
+    if (url.includes('youtube.com')) playIframe(url);
+    else playHls(url);
+  }
+}
+
+function goTo(i){ loadChannel(i); }
+function chUp()   { loadChannel(currentIdx - 1); }
+function chDown() { loadChannel(currentIdx + 1); }
+
+function toggleFullscreen(){
+  const el = document.documentElement;
+  if (!document.fullscreenElement){
+    (el.requestFullscreen || el.webkitRequestFullscreen || el.mozRequestFullScreen).call(el);
+  } else {
+    (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  }
+}
+
+let wheelLock = false;
+window.addEventListener('wheel', (e)=>{
+  if (wheelLock) return;
+  if (e.target.closest('#list') || e.target.closest('#searchbox')) return;
+  wheelLock = true;
+  if (e.deltaY < 0) chUp(); else chDown();
+  setTimeout(()=>wheelLock=false, 180);
+  e.preventDefault();
+}, {passive:false});
+
+document.getElementById('btnUp').onclick       = chUp;
+document.getElementById('btnDown').onclick     = chDown;
+document.getElementById('btnReload').onclick   = ()=>loadChannel(currentIdx);
+document.getElementById('btnRandom').onclick   = ()=>goTo(Math.floor(Math.random()*CHANNELS.length));
+document.getElementById('btnFS').onclick       = toggleFullscreen;
+document.getElementById('btnList').onclick     = ()=>sidebar.classList.toggle('open');
+document.getElementById('btnCloseSide').onclick = ()=>sidebar.classList.remove('open');
+document.getElementById('btnOpen').onclick     = ()=>{
+  const c = CHANNELS[currentIdx];
+  const u = currentUrl || c.url || '';
+  if (c.type === 'hls' || (u && u.includes('.m3u8'))) window.open(OVEN_BASE + u, '_blank');
+  else if (u) window.open(u, '_blank');
+  else window.open('https://webtv.dothome.co.kr/', '_blank');
+};
+
+window.addEventListener('keydown', (e)=>{
+  if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+  if (e.key === 'ArrowUp'    || e.key === 'PageUp')   { chUp();   e.preventDefault(); }
+  else if (e.key === 'ArrowDown'|| e.key === 'PageDown'){ chDown(); e.preventDefault(); }
+  else if (e.key === '+' || e.key === '=')            { chUp();   e.preventDefault(); }
+  else if (e.key === '-' || e.key === '_')            { chDown(); e.preventDefault(); }
+  else if (e.key === 'r' || e.key === 'R')            { goTo(Math.floor(Math.random()*CHANNELS.length)); }
+  else if (e.key === ' ')                              { loadChannel(currentIdx); e.preventDefault(); }
+  else if (e.key === 'f' || e.key === 'F')            { toggleFullscreen(); }
+  else if (e.key === 'l' || e.key === 'L')            { sidebar.classList.toggle('open'); }
+  else if (e.key === 'Home')                           { goTo(0); e.preventDefault(); }
+  else if (e.key === 'End')                            { goTo(CHANNELS.length-1); e.preventDefault(); }
+  else if (e.key === 'Escape')                         { sidebar.classList.remove('open'); }
+  else if (/^[0-9]$/.test(e.key)){
+    numBuffer += e.key;
+    if (numBuffer.length > 3) numBuffer = numBuffer.slice(-3);
+    document.getElementById('osdNum').textContent = 'CH ' + numBuffer.padStart(3,'0') + '_';
+    osd.classList.add('show');
+    clearTimeout(numBufferTimer);
+    numBufferTimer = setTimeout(()=>{
+      const n = parseInt(numBuffer, 10);
+      if (n >= 1 && n <= CHANNELS.length) goTo(n-1);
+      numBuffer = '';
+    }, 1000);
+  } else if (e.key === 'Enter'){
+    if (numBuffer){
+      const n = parseInt(numBuffer, 10);
+      if (n >= 1 && n <= CHANNELS.length) goTo(n-1);
+      numBuffer = '';
+    }
+  }
+});
+
+document.getElementById('search').addEventListener('input', (e)=>{
+  const q = e.target.value.trim().toLowerCase();
+  document.querySelectorAll('.chan').forEach(el=>{
+    const name = el.querySelector('.cname').textContent.toLowerCase();
+    el.style.display = (q === '' || name.includes(q)) ? '' : 'none';
+  });
+  document.querySelectorAll('.group-title').forEach(el=>{
+    el.style.display = q === '' ? '' : 'none';
+  });
+});
+
+function resetIdle(){
+  document.body.classList.remove('idle');
+  remote.classList.remove('hidden');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(()=>{
+    document.body.classList.add('idle');
+    if (!sidebar.classList.contains('open')) remote.classList.add('hidden');
+  }, 3500);
+}
+window.addEventListener('mousemove', resetIdle);
+window.addEventListener('keydown', resetIdle);
+window.addEventListener('wheel', resetIdle);
+
+// 첫 유저 조작 시 현재 영상 음소거 해제 → 이후 채널은 처음부터 소리 켠 채 재생
+function markInteracted(){
+  userInteracted = true;
+  if (currentVideo && currentVideo.muted){
+    currentVideo.muted = false;
+    // 소리가 꺼져있는 상태로 재생 중이었다면 재시작
+    currentVideo.play().catch(()=>{});
+  }
+}
+window.addEventListener('click',   markInteracted);
+window.addEventListener('keydown', markInteracted);
+window.addEventListener('wheel',   markInteracted);
+window.addEventListener('touchstart', markInteracted);
+
+// === TV 켜기 — 한 번의 클릭으로 [전체화면 + 소리 + 재생] 모두 시작 ===
+const welcome = document.getElementById('welcome');
+function powerOn(){
+  userInteracted = true;       // 이후 모든 영상이 소리 켠 채 재생됨
+  welcome.classList.add('hide');
+  setTimeout(() => welcome.remove(), 600);
+
+  // 1) 전체화면 진입
+  const el = document.documentElement;
+  const req = el.requestFullscreen || el.webkitRequestFullscreen || el.mozRequestFullScreen;
+  if (req){
+    try { req.call(el); } catch(e) { console.warn('fullscreen error:', e); }
+  }
+
+  // 2) 첫 채널 재생
+  loadChannel(0);
+  resetIdle();
+}
+welcome.addEventListener('click', powerOn);
+
+buildList();
+// 첫 클릭 전까지는 아무것도 재생하지 않음 (welcome 화면이 덮고 있음)
+</script>
+</body>
+</html>
